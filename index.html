@@ -229,6 +229,13 @@ const DEFAULT_CHECKUPS=[
   {id:"c6",name:"Blood Pressure Reading",icon:"🩺",lastDone:null,visitHistory:[],cadenceDays:7,cadenceLabel:"Every week"},
   {id:"c7",name:"Pulmonary Checkup",icon:"🌬️",lastDone:null,visitHistory:[],cadenceDays:180,cadenceLabel:"Twice a year"},
 ];
+const DEFAULT_VACCINES = [
+  {id:"v1",name:"Flu Vaccine",icon:"💉",cadenceDays:365,cadenceLabel:"Once a year"},
+  {id:"v2",name:"Pneumonia Vaccine",icon:"💉",cadenceDays:365,cadenceLabel:"Once a year"},
+  {id:"v3",name:"COVID Booster",icon:"💉",cadenceDays:365,cadenceLabel:"Once a year"},
+  {id:"v4",name:"Tetanus (Td/Tdap)",icon:"💉",cadenceDays:3650,cadenceLabel:"Every 10 years"},
+  {id:"v5",name:"Shingles (Shingrix)",icon:"💉",cadenceDays:180,cadenceLabel:"2 doses, 6 months apart"},
+];
 const DEFAULT_SHOPPING=[
   {id:"s1",name:"Coconut Water",checked:false},{id:"s2",name:"Vitamin D3",checked:false},
   {id:"s3",name:"Magnesium",checked:false},{id:"s4",name:"Omega-3 Fish Oil",checked:false},
@@ -279,6 +286,20 @@ function div(cls,style,...kids){return h("div",{cls,style},...kids);}
 
 // ── State ─────────────────────────────────────────────────────────
 let DATA, TAB="overview";
+function pruneLog(data) {
+  // Keep only last 60 days of taken log to prevent unbounded growth
+  const cutoff = new Date();
+  cutoff.setDate(cutoff.getDate() - 60);
+  const cutoffStr = cutoff.toISOString().split('T')[0];
+  const log = data.takenLog || {};
+  const pruned = {};
+  Object.keys(log).forEach(medId => {
+    const entries = (log[medId] || []).filter(e => localDate(e) >= cutoffStr);
+    if (entries.length) pruned[medId] = entries;
+  });
+  return { ...data, takenLog: pruned };
+}
+
 function loadData(){
   try{
     const s=localStorage.getItem(SK);
@@ -288,7 +309,7 @@ function loadData(){
     let ch=[...(p.checkups||[]),...DEFAULT_CHECKUPS.filter(c=>!ids.has(c.id))];
     ch=ch.map(c=>c.id==="c5"?{...c,name:"Dental Work"}:c);
     ch=ch.map(c=>(!c.visitHistory&&c.lastDone)?{...c,visitHistory:[c.lastDone]}:(!c.visitHistory?{...c,visitHistory:[]}:c));
-    return{...p,checkups:ch,userName:p.userName||""};
+    return pruneLog({...p,checkups:ch,userName:p.userName||""});
   }catch{return freshData();}
 }
 function freshData(){
@@ -296,12 +317,20 @@ function freshData(){
          checkups:JSON.parse(JSON.stringify(DEFAULT_CHECKUPS)).map(c=>({...c,visitHistory:[]})),
          takenLog:{},userName:""};
 }
-function save(d){DATA=d;try{localStorage.setItem(SK,JSON.stringify(d));}catch{}render();}
+function save(d){
+  const clean = pruneLog(d);
+  DATA = clean;
+  try{ localStorage.setItem(SK, JSON.stringify(clean)); } catch(e) {
+    // localStorage full - try clearing old data
+    try { localStorage.removeItem(SK); localStorage.setItem(SK, JSON.stringify(clean)); } catch(e2) {}
+  }
+  render();
+}
 function setTab(t){TAB=t;render();}
 DATA=loadData();
 
 // ── Render shell ──────────────────────────────────────────────────
-const TABS=[["overview","👁️","Overview"],["meds","💊","Medicines"],["shopping","🛒","Shopping"],["checkups","🏥","Checkups"],["calendar","📅","Calendar"],["backup","⚙️","Backup"]];
+const TABS=[["overview","👁️","Overview"],["meds","💊","Medicines"],["shopping","🛒","Shopping"],["checkups","🏥","Checkups"],["backup","⚙️","Backup"]];
 function render(){
   // Header
   const hn=document.getElementById("hdr-name");
@@ -309,7 +338,7 @@ function render(){
   document.getElementById("hdr-date").textContent=new Date().toLocaleDateString("en-US",{weekday:"short",month:"short",day:"numeric"});
   // Content
   const c=document.getElementById("content"); c.innerHTML="";
-  ({overview:rOverview,meds:rMeds,shopping:rShopping,checkups:rCheckups,calendar:rCalendar,backup:rBackup})[TAB](c);
+  ({overview:rOverview,meds:rMeds,shopping:rShopping,checkups:rCheckups,backup:rBackup})[TAB](c);
   // Nav
   const nav=document.getElementById("bottom-nav"); nav.innerHTML="";
   TABS.forEach(([key,ico,lbl])=>{
@@ -440,12 +469,12 @@ function rMeds(root){
 
     // Dose buttons
     if(med.freq==="weekly"){
-      if(!done)card.appendChild(h("button",{cls:"btn-pri",style:{marginTop:14},onClick:()=>takeMed(med)},"👆 Mark as Taken This Week"));
+      if(!done)card.appendChild(h("button",{cls:"btn-pri",style:{marginTop:14},onClick:()=>takeMed(med.id)},"👆 Mark as Taken This Week"));
     }else{
       const dr=h("div",{cls:"dose-row"});
       for(let i=0;i<nd;i++){
         const isDone=i<tk,isNext=i===tk;
-        const b=h("button",{cls:"dose-btn "+(isDone?"dose-btn-done":isNext?"dose-btn-next":"dose-btn-waiting"),style:{fontSize:nd>2?13:15},onClick:()=>isNext&&takeMed(med)},isDone?`✅ Dose ${i+1}`:isNext?`👆 Dose ${i+1}`:`Dose ${i+1}`);
+        const b=h("button",{cls:"dose-btn "+(isDone?"dose-btn-done":isNext?"dose-btn-next":"dose-btn-waiting"),style:{fontSize:nd>2?13:15},onClick:()=>isNext&&takeMed(med.id)},isDone?`✅ Dose ${i+1}`:isNext?`👆 Dose ${i+1}`:`Dose ${i+1}`);
         dr.appendChild(b);
       }
       card.appendChild(dr);
@@ -459,9 +488,11 @@ function rMeds(root){
   root.appendChild(wrap);
 }
 
-function takeMed(med){
+function takeMed(medId){
+  // Re-read DATA fresh to avoid stale closure issues
   const entry=todayStr()+"|"+new Date().toISOString();
-  const l={...(DATA.takenLog||{})};l[med.id]=[...(l[med.id]||[]),entry];
+  const l={...(DATA.takenLog||{})};
+  l[medId]=[...(l[medId]||[]),entry];
   save({...DATA,takenLog:l});
 }
 
@@ -558,13 +589,16 @@ function rCheckups(root){
   DATA.checkups.forEach(c=>{
     const st=checkupStatus(c);
     const card=h("div",{cls:"card"});
+    const isRemovable = !["c1","c2","c3","c4","c5","c6","c7"].includes(c.id);
     card.appendChild(h("div",{style:{display:"flex",alignItems:"flex-start",gap:12,marginBottom:12}},
       h("span",{style:{fontSize:30,lineHeight:1,marginTop:2}},c.icon),
       h("div",{style:{flex:1}},
         h("div",{style:{fontSize:19,fontWeight:"bold",color:"#1A2E1A"}},c.name),
         h("div",{style:{fontSize:12,color:"#9A8A7A",marginTop:1}},`Recommended: ${c.cadenceLabel}`),
         c.lastDone&&h("div",{style:{fontSize:12,color:"#9A8A7A"}},`Last done: ${fmtLong(c.lastDone)}`)
-      )
+      ),
+      isRemovable&&h("button",{style:{background:"none",border:"none",fontSize:18,cursor:"pointer",color:"#CCC",padding:"0 0 0 8px"},
+        onClick:()=>save({...DATA,checkups:DATA.checkups.filter(x=>x.id!==c.id)})},"✕")
     ));
     card.appendChild(h("div",{cls:"status-badge",style:{background:st.bg,border:`1.5px solid ${st.border}`}},
       h("div",{cls:"status-headline",style:{color:st.color}},st.headline),
@@ -587,7 +621,76 @@ function rCheckups(root){
     wrap.appendChild(card);
   });
   wrap.appendChild(h("div",{cls:"tip-box"},h("div",{cls:"tip-title"},"💡 Quick tip"),h("div",{cls:"tip-body"},"Ask your primary care doctor about all these at your annual physical — they can order most tests in one visit!")));
+
+  // ── Vaccines quick-add ──
+  const existingIds = new Set(DATA.checkups.map(c=>c.id));
+  const unaddedVaccines = DEFAULT_VACCINES.filter(v=>!existingIds.has(v.id));
+  if(unaddedVaccines.length) {
+    wrap.appendChild(h("div",{style:{fontSize:16,fontWeight:"bold",color:"#2D3A2D",marginTop:20,marginBottom:10}},"💉 Add a Vaccine"));
+    wrap.appendChild(h("div",{style:{fontSize:14,color:"#8A7A6A",marginBottom:12,lineHeight:1.6}},"Tap to add a vaccine to your checkup list."));
+    const vGrid=h("div",{style:{display:"flex",flexWrap:"wrap",gap:8,marginBottom:4}});
+    unaddedVaccines.forEach(v=>{
+      vGrid.appendChild(h("button",{style:{padding:"10px 14px",background:"#fff",border:"2px solid #90CAF9",borderRadius:12,fontSize:14,color:"#1565C0",cursor:"pointer",fontFamily:"inherit",fontWeight:"bold",display:"flex",alignItems:"center",gap:6},
+        onClick:()=>save({...DATA,checkups:[...DATA.checkups,{...v,lastDone:null,visitHistory:[],scheduled:null}]})},
+        "💉 "+v.name));
+    });
+    wrap.appendChild(vGrid);
+  }
+
+  // ── Add custom checkup ──
+  wrap.appendChild(h("div",{style:{fontSize:16,fontWeight:"bold",color:"#2D3A2D",marginTop:20,marginBottom:10}},"➕ Add Custom Checkup"));
+  const addChkBtn=h("button",{cls:"dashed-btn",style:{borderRadius:16,marginTop:0},onClick:()=>showAddCheckup(wrap,addChkBtn)},"+ Add a Custom Checkup or Test");
+  wrap.appendChild(addChkBtn);
+
   root.appendChild(wrap);
+}
+
+function showAddCheckup(container, addBtn) {
+  addBtn.style.display="none";
+  let nc={name:"",icon:"🏥",cadenceDays:365,cadenceLabel:"Once a year"};
+  const CADENCES=[
+    {label:"Once a year",days:365},{label:"Twice a year",days:180},
+    {label:"Every 3 months",days:90},{label:"Every month",days:30},
+    {label:"Every week",days:7},{label:"Every 10 years",days:3650},
+  ];
+  const ICONS=["🏥","🩺","🩸","👁️","🦷","🦴","❤️","🧠","🌬️","💉","🔬","🧪"];
+  const form=h("div",{style:{background:"#fff",borderRadius:18,padding:20,border:"2px solid #4A7C59",marginTop:8}});
+  form.appendChild(h("div",{style:{fontSize:18,fontWeight:"bold",color:"#2D3A2D",marginBottom:4}},"Add Custom Checkup"));
+
+  // Icon picker
+  form.appendChild(h("label",{cls:"lbl"},"Icon"));
+  const iconRow=h("div",{style:{display:"flex",flexWrap:"wrap",gap:6,marginBottom:4}});
+  let selIcon="🏥";
+  ICONS.forEach(ico=>{
+    const ib=h("button",{style:{fontSize:22,padding:"6px 10px",background:ico===selIcon?"#E8F5E9":"#F9F5F0",border:`2px solid ${ico===selIcon?"#4A7C59":"#EAE0D0"}`,borderRadius:10,cursor:"pointer"},
+      onClick:()=>{selIcon=ico;nc.icon=ico;iconRow.querySelectorAll("button").forEach(b=>{b.style.background="#F9F5F0";b.style.borderColor="#EAE0D0";});ib.style.background="#E8F5E9";ib.style.borderColor="#4A7C59";}},ico);
+    iconRow.appendChild(ib);
+  });
+  form.appendChild(iconRow);
+
+  form.appendChild(h("label",{cls:"lbl"},"Checkup / Test Name *"));
+  const ni=h("input",{cls:"inp",placeholder:"e.g. Kidney Function Test, MRI…"});
+  ni.addEventListener("input",ev=>nc.name=ev.target.value);
+  form.appendChild(ni);
+
+  form.appendChild(h("label",{cls:"lbl"},"How often?"));
+  const cs=h("select",{cls:"sel"});
+  CADENCES.forEach(c=>{const o=h("option",{value:c.days},c.label);cs.appendChild(o);});
+  cs.addEventListener("change",ev=>{
+    const c=CADENCES.find(x=>x.days===parseInt(ev.target.value));
+    nc.cadenceDays=c.days; nc.cadenceLabel=c.label;
+  });
+  form.appendChild(cs);
+
+  const br=h("div",{cls:"btn-row"});
+  br.appendChild(h("button",{cls:"btn-sec",onClick:()=>{container.removeChild(form);addBtn.style.display=""}},"Cancel"));
+  br.appendChild(h("button",{cls:"btn-pri",style:{flex:2,width:"auto"},onClick:()=>{
+    if(!nc.name.trim()) return;
+    const newC={id:"custom-"+Date.now(),name:nc.name.trim(),icon:nc.icon||"🏥",cadenceDays:nc.cadenceDays||365,cadenceLabel:nc.cadenceLabel||"Once a year",lastDone:null,visitHistory:[],scheduled:null};
+    save({...DATA,checkups:[...DATA.checkups,newC]});
+  }},"Save Checkup"));
+  form.appendChild(br);
+  container.appendChild(form);
 }
 function makeCheckupActions(c,box){
   function showMain(){
@@ -635,71 +738,6 @@ function makeCheckupActions(c,box){
     ));
   }
   showMain();
-}
-
-// ── Calendar ──────────────────────────────────────────────────────
-function rCalendar(root){
-  const today=todayStr();let yr=new Date().getFullYear(),mo=new Date().getMonth(),sel=today;
-  const log=DATA.takenLog||{};
-  const wrap=h("div",{cls:"pad"});
-  function build(){
-    wrap.innerHTML="";
-    wrap.appendChild(h("div",{style:{fontSize:20,fontWeight:"bold",color:"#2D3A2D",marginBottom:4}},"Calendar"));
-    wrap.appendChild(h("div",{style:{fontSize:14,color:"#8A7A6A",marginBottom:16,lineHeight:1.6}},"Medicine history and upcoming appointments."));
-    // Legend
-    const leg=h("div",{cls:"legend"});
-    [["#27AE60","All taken"],["#F39C12","Partial"],["#E74C3C","Missed"],["#1565C0","Checkup"]].forEach(([color,lbl])=>
-      leg.appendChild(h("div",{cls:"legend-item"},h("div",{cls:"legend-dot",style:{background:color}}),lbl)));
-    wrap.appendChild(leg);
-    // Nav
-    const mn=new Date(yr,mo,1).toLocaleDateString("en-US",{month:"long",year:"numeric"});
-    wrap.appendChild(h("div",{cls:"cal-nav"},
-      h("button",{style:{background:"none",border:"none",fontSize:28,cursor:"pointer",color:"#4A7C59",lineHeight:1},onClick:()=>{if(mo===0){mo=11;yr--;}else mo--;build();}},"‹"),
-      h("div",{style:{fontSize:17,fontWeight:"bold",color:"#2D3A2D"}},mn),
-      h("button",{style:{background:"none",border:"none",fontSize:28,cursor:"pointer",color:"#4A7C59",lineHeight:1},onClick:()=>{if(mo===11){mo=0;yr++;}else mo++;build();}},"›")
-    ));
-    // Day headers
-    const dh=h("div",{cls:"cal-grid",style:{marginBottom:3}});
-    ["Su","Mo","Tu","We","Th","Fr","Sa"].forEach(d=>dh.appendChild(h("div",{cls:"cal-day-hdr"},d)));
-    wrap.appendChild(dh);
-    // Activity
-    const act={};DATA.meds.forEach(med=>(log[med.id]||[]).forEach(e=>{const d=localDate(e);act[d]=(act[d]||0)+1;}));
-    const schDates={};DATA.checkups.forEach(c=>{if(c.scheduled)schDates[c.scheduled]=c;});
-    const totalNd=DATA.meds.filter(m=>m.freq!=="weekly").reduce((s,m)=>s+getDoses(m.freq),0);
-    function daySt(ds){const a=act[ds],ip=ds<today;if(!a&&ip&&DATA.meds.length)return"missed";if(!a)return"empty";if(a>=totalNd)return"full";if(a>0)return"partial";return"missed";}
-    const dc={full:"#27AE60",partial:"#F39C12",missed:"#E74C3C",empty:null};
-    const grid=h("div",{cls:"cal-grid",style:{marginBottom:20}});
-    const fd=new Date(yr,mo,1).getDay(),dim=new Date(yr,mo+1,0).getDate();
-    for(let i=0;i<fd;i++)grid.appendChild(h("div",{}));
-    for(let day=1;day<=dim;day++){
-      const ds=yr+"-"+p2(mo+1)+"-"+p2(day),st=daySt(ds),isT=ds===today,isS=ds===sel,hasCh=!!schDates[ds],dot=dc[st];
-      const cell=h("div",{cls:"cal-cell"+(isT?" today":"")+(isS?" sel":""),onClick:()=>{sel=ds;build();}},
-        h("span",{cls:"cal-num"},day),
-        h("div",{cls:"cal-dots"},
-          dot&&h("div",{cls:"cal-dot",style:{background:isS?"rgba(255,255,255,.8)":dot}}),
-          hasCh&&h("div",{cls:"cal-dot",style:{background:isS?"rgba(255,255,255,.8)":"#1565C0"}})
-        )
-      );
-      grid.appendChild(cell);
-    }
-    wrap.appendChild(grid);
-    // Detail
-    const det=h("div",{style:{background:"#fff",border:"2px solid #EAE0D0",borderRadius:16,padding:"16px 18px"}});
-    det.appendChild(h("div",{style:{fontSize:16,fontWeight:"bold",color:"#2D3A2D",marginBottom:12}},(sel===today?"📅 Today — ":"📅 ")+new Date(sel+"T12:00:00").toLocaleDateString("en-US",{weekday:"long",month:"long",day:"numeric"})));
-    if(!DATA.meds.length)det.appendChild(h("div",{style:{fontSize:14,color:"#9A8A7A",fontStyle:"italic"}},"No medicines set up yet."));
-    DATA.meds.forEach(med=>{
-      const tk=(log[med.id]||[]).filter(e=>localDate(e)===sel).length,nd=med.freq==="weekly"?1:getDoses(med.freq),done=tk>=nd,cond=COND[med.condition];
-      det.appendChild(h("div",{style:{display:"flex",alignItems:"center",gap:10,padding:"9px 12px",borderRadius:10,marginBottom:6,background:done?"#F1FBF2":"#FFF5F5",border:`1.5px solid ${done?"#C8E6C9":"#FFCDD2"}`}},
-        h("span",{style:{fontSize:18}},done?"✅":"❌"),
-        h("div",{style:{flex:1}},h("div",{style:{fontSize:15,fontWeight:"bold",color:"#1A2E1A"}},med.name),med.dose&&h("div",{style:{fontSize:12,color:"#8A7A6A"}},med.dose)),
-        h("div",{style:{textAlign:"right"}},cond&&h("div",{style:{fontSize:11,background:cond.bg,color:cond.text,border:`1px solid ${cond.border}`,borderRadius:20,padding:"1px 7px",marginBottom:2}},cond.label),h("div",{style:{fontSize:13,color:done?"#27AE60":"#E74C3C",fontWeight:"bold"}},`${tk}/${nd}`))
-      ));
-    });
-    const sc=schDates[sel];
-    if(sc)det.appendChild(h("div",{style:{display:"flex",alignItems:"center",gap:10,padding:"10px 12px",borderRadius:10,marginTop:6,background:"#E3F2FD",border:"1.5px solid #90CAF9"}},h("span",{style:{fontSize:22}},sc.icon),h("div",{},h("div",{style:{fontSize:15,fontWeight:"bold",color:"#1565C0"}},sc.name),h("div",{style:{fontSize:12,color:"#1565C0"}},"📅 Appointment scheduled"))));
-    wrap.appendChild(det);
-  }
-  build(); root.appendChild(wrap);
 }
 
 // ── Backup ────────────────────────────────────────────────────────
